@@ -1,12 +1,12 @@
-# Microsoft UET Conversion API Tag for Google Tag Manager Server-Side
+# Microsoft Ads UET Conversion API Tag for Google Tag Manager Server-Side
 
-The **Microsoft UET Conversion API Tag** for Google Tag Manager Server-Side allows you to send web events directly from your server to Microsoft Advertising. This server-to-server integration helps you track conversions more accurately and reliably, especially in environments with cookie restrictions.
+The **Microsoft Ads UET Conversion API Tag** for Google Tag Manager Server-Side allows you to send web events directly from your server to Microsoft Advertising. This server-to-server integration helps you track conversions more accurately and reliably, especially in environments with cookie restrictions.
 
 The tag supports standard `Page Load` events as well as `Custom` events, and can automatically inherit and map events from a Google Analytics 4 data stream.
 
-## How to use the Microsoft UET Conversion API Tag
+## How to use the Microsoft Ads UET Conversion API Tag
 
-1.  Add the **Microsoft UET Conversion API Tag** to your server container in GTM.
+1.  Add the **Microsoft Ads UET Conversion API Tag** to your server container in GTM.
 2.  Choose your **Event Type Setup Method**: either "Standard" to manually configure events or "Inherit from client" to automatically map from GA4 events.
 3.  Enter your **UET Tag ID** (found under _Conversion Tracking → UET tag_ in Microsoft Ads) and **Authorization Token** (generated in Microsoft Ads or provided by your account manager).
 4.  Configure the **Server Event Data**, **User Data** and **Event Data** parameters. The tag can auto-map many of these fields from your event data.
@@ -72,7 +72,7 @@ These parameters provide specific details about the user's action.
 
 ## Open Source
 
-The **Microsoft UET Conversion API Tag for GTM Server-Side** is developed and maintained by the [Stape Team](https://stape.io/) under the Apache 2.0 license.
+The **Microsoft Ads UET Conversion API Tag for GTM Server-Side** is developed and maintained by the [Stape Team](https://stape.io/) under the Apache 2.0 license.
 
 ### GTM Gallery Status
 🟢 [Listed](https://tagmanager.google.com/gallery/#/owners/stape-io/templates/microsoft-capi-tag)
