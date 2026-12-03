@@ -183,6 +183,25 @@ ___TEMPLATE_PARAMETERS___
       },
       {
         "type": "SELECT",
+        "name": "enablePageLoadFromBrowser",
+        "displayName": "Send Page Load events from the browser",
+        "macrosInSelect": true,
+        "selectItems": [
+          {
+            "value": true,
+            "displayValue": "true"
+          },
+          {
+            "value": false,
+            "displayValue": "false"
+          }
+        ],
+        "simpleValueType": true,
+        "help": "Sends \u003cb\u003ePage Load\u003c/b\u003e events from the user\u0027s browser as a UET pixel request (bat.bing.com), instead of sending them to the Conversion API. This lets Microsoft read its third-party cookies and use them to populate remarketing lists (audiences).\n\u003cbr/\u003e\u003cbr/\u003e\nOnly Page Load events are affected. All other events are still sent to the Conversion API. When the pixel is sent, the Page Load event is \u003cb\u003enot\u003c/b\u003e sent to the Conversion API, because Microsoft can\u0027t deduplicate Page Load events yet and would count the page view twice.\n\u003cbr/\u003e\u003cbr/\u003e\n\u003cb\u003eRequirement:\u003c/b\u003e the incoming request must support sending pixels from the browser. It must come from the \u003cb\u003eGA4 client\u003c/b\u003e (a Google Analytics 4 data stream) or from the \u003cb\u003eData Tag\u003c/b\u003e with the \u003ci\u003eSupport rich command protocol\u003c/i\u003e checkbox enabled. Otherwise, or when Ad Storage Consent is denied, the Page Load event is sent to the Conversion API as usual.",
+        "defaultValue": false
+      },
+      {
+        "type": "SELECT",
         "name": "useOptimisticScenario",
         "displayName": "Use Optimistic Scenario",
         "macrosInSelect": true,
@@ -832,6 +851,11 @@ const mappedData = mapEvent(data, eventData);
 setClickIdCookie(data, mappedData.data[0].userData.msclkid);
 setAnonymousIdCookie(data, mappedData.data[0].userData.anonymousId);
 sendIdSyncFromBrowser(data, mappedData);
+
+if (sendPageLoadFromBrowser(data, eventData, mappedData)) {
+  return data.gtmOnSuccess();
+}
+
 sendRequest(data, mappedData);
 
 if (useOptimisticScenario) {
@@ -1237,6 +1261,88 @@ function sendIdSyncFromBrowser(data, mappedData) {
   sendPixelFromBrowser(idSyncRequestUrl);
 }
 
+function getSessionId() {
+  // The _uetsid cookie only exists when the UET JS script also runs on the site.
+  const sessionIdCookieValue = getCookieValues('_uetsid')[0];
+  if (!isValidValue(sessionIdCookieValue)) return;
+  const sessionId = makeString(sessionIdCookieValue).split('|')[0].split('-').join('');
+  if (!isValidValue(sessionId)) return;
+  return sessionId;
+}
+
+function generatePageLoadFromBrowserUrl(data, eventData, event, url) {
+  const userData = event.userData;
+  const params = [
+    ['ti', data.uetTagId],
+    ['Ver', 2],
+    ['mid', generateUUID()],
+    ['bo', 1]
+  ];
+
+  const sessionId = getSessionId();
+  if (sessionId) params.push(['sid', sessionId]);
+
+  const anonymousId = makeString(userData.anonymousId || '').toLowerCase();
+  if (anonymousId.match('^[0-9a-f]{32}$')) {
+    params.push(['vid', anonymousId]);
+    params.push(['vids', 3]);
+  }
+
+  params.push(['msclkid', userData.msclkid ? userData.msclkid + '-0' : 'N']);
+
+  const pidParams = [];
+  if (userData.em) pidParams.push('em=' + userData.em);
+  if (userData.ph) pidParams.push('ph=' + userData.ph);
+  if (pidParams.length) params.push(['pid', pidParams.join('&')]);
+
+  if (isValidValue(eventData.page_title)) params.push(['tl', eventData.page_title]);
+  params.push(['p', url]);
+  if (isValidValue(eventData.page_referrer)) params.push(['r', eventData.page_referrer]);
+  if (isValidValue(eventData.language)) params.push(['lg', eventData.language]);
+
+  const screenResolution = makeString(eventData.screen_resolution || '').split('x');
+  if (screenResolution.length === 2 && screenResolution[0] && screenResolution[1]) {
+    params.push(['sw', screenResolution[0]]);
+    params.push(['sh', screenResolution[1]]);
+  }
+
+  params.push(['evt', 'pageLoad']);
+  params.push(['sv', 2]);
+  if (event.adStorageConsent) params.push(['asc', event.adStorageConsent]);
+  params.push(['rn', generateRandom(0, 999999)]);
+
+  return (
+    'https://bat.bing.com/action/0?' +
+    params.map((param) => param[0] + '=' + enc(param[1])).join('&')
+  );
+}
+
+function sendPageLoadFromBrowser(data, eventData, mappedData) {
+  if (!isUIFieldTrue(data.enablePageLoadFromBrowser)) return false;
+
+  const event = mappedData.data[0];
+  if (event.eventType !== 'pageLoad') return false;
+  if (event.adStorageConsent === 'D') return false;
+
+  const url = getUrl(eventData);
+  if (!url) return false;
+
+  const pageLoadUrl = generatePageLoadFromBrowserUrl(data, eventData, event, url);
+  const pixelSent = sendPixelFromBrowser(pageLoadUrl);
+  if (!pixelSent) {
+    log({
+      Name: 'MicrosoftCAPI',
+      Type: 'Message',
+      EventName: 'PageLoadFromBrowser',
+      Message:
+        '⚠️ [WARNING] The requestor does not support sending pixels from browser. 3rd party cookies will not be collected as a result. Sending the Page Load event to the Conversion API instead.'
+    });
+    return false;
+  }
+
+  return true;
+}
+
 function generateRequestBaseUrl(data) {
   const version = 'v1';
   return 'https://capi.uet.microsoft.com/' + version + '/' + enc(data.uetTagId) + '/events';
@@ -1503,6 +1609,10 @@ ___SERVER_PERMISSIONS___
               {
                 "type": 1,
                 "string": "_uetvid"
+              },
+              {
+                "type": 1,
+                "string": "_uetsid"
               }
             ]
           }
@@ -1727,6 +1837,10 @@ ___SERVER_PERMISSIONS___
               {
                 "type": 1,
                 "string": "https://c.bing.com/c.gif?*"
+              },
+              {
+                "type": 1,
+                "string": "https://bat.bing.com/action/0?*"
               }
             ]
           }
@@ -2191,119 +2305,326 @@ scenarios:
       assertApi('gtmOnSuccess').wasCalled();
       assertApi('gtmOnFailure').wasNotCalled();
     });
-setup: "const JSON = require('JSON');\nconst Promise = require('Promise');\nconst\
-  \ parseUrl = require('parseUrl');\nconst Object = require('Object');\nconst makeInteger\
-  \ = require('makeInteger');\n\nconst PARTNER_STRING = 'stape-gtmss-1.0.0';\n\nfunction\
-  \ mergeObj(target, source) {\n  for (const key in source) {\n    if (source.hasOwnProperty(key))\
-  \ target[key] = source[key];\n  }\n  return target;\n}\n\nconst setGetAllEventData\
-  \ = (objToBeMerged) => {\n  mock('getAllEventData', mergeObj({\n    'x-ga-protocol_version':\
-  \ '2',\n    'x-ga-measurement_id': 'G-123ABC',\n    'x-ga-gtm_version': '45je55e1za200',\n\
-  \    'x-ga-page_id': 1747422523211,\n    'x-ga-gcd': '13l3l3l3l1l1',\n    'x-ga-npa':\
-  \ '0',\n    'x-ga-dma': '0',\n    'x-ga-mp2-tag_exp':\n      '101509157~103116025~103130498~103130500~103136993~103136995~103200001~103207802~103211513~103233427~103252644~103252646~103263073~103301114~103301116',\n\
-  \    client_id: 'AUJctU7H7hBB/aMuhE4pKwGu5DWDdklg5abyyyn8i/I=.1747154479',\n   \
-  \ 'x-ga-ecid': '1294673677',\n    language: 'en-us',\n    screen_resolution: '1512x982',\n\
-  \    event_location: { country: 'BR', region: 'SP' },\n    event_id: '101509157~103116025~103130498',\n\
-  \    timestamp: 1748377016,\n    client_hints: {\n      architecture: 'arm',\n \
-  \     bitness: '64',\n      full_version_list: [\n        { brand: 'Chromium', version:\
-  \ '136.0.7103.93' },\n        { brand: 'Google Chrome', version: '136.0.7103.93'\
-  \ },\n        { brand: 'Not.A/Brand', version: '99.0.0.0' }\n      ],\n      mobile:\
-  \ false,\n      model: '',\n      platform: 'macOS',\n      platform_version: '15.2.0',\n\
-  \      wow64: false,\n      brands: [\n        { brand: 'Chromium', version: '136'\
-  \ },\n        { brand: 'Google Chrome', version: '136' },\n        { brand: 'Not.A/Brand',\
-  \ version: '99' }\n      ]\n    },\n    'x-ga-are': '1',\n    'x-ga-mp2-frm': '0',\n\
-  \    'x-ga-pscdl': 'noapi',\n    'x-ga-system_properties': { eu: [34], tu: 'BA',\
-  \ ss: '1', ee: true },\n    'x-sst-system_properties': {\n      etld: 'google.com.br',\n\
-  \      tft: '1747422523211',\n      lpc: '60493049',\n      navt: 'r',\n      ude:\
-  \ '0',\n      sw_exp: '1',\n      request_start_time_ms: 1747422524851\n    },\n\
-  \    'x-ga-request_count': 1,\n    'x-ga-platform': 'ios',\n    'x-ga-resettable_device_id':\
-  \ 'x-ga-resettable_device_id',\n    ga_session_id: '1747422523',\n    ga_session_number:\
-  \ 3,\n    'x-ga-mp2-seg': '0',\n    page_location: 'https://example.com/?test=1i23i21j3',\n\
-  \    page_title: 'Example Domain',\n    event_name: 'page_view',\n    'x-ga-tfd':\
-  \ 5784,\n    ip_override: '2804:14d:c096:8dd6:311c:8c00:e6c:e33',\n    user_agent:\n\
-  \      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML,\
-  \ like Gecko) Chrome/136.0.0.0 Safari/537.36',\n    value: 123.45,\n    currency:\
-  \ 'BRL',\n    user_id: 'userId',\n    user_data: {\n      email: { 0: 'userEmail',\
-  \ 1: 'test2@example.net' },\n      phone_number: '+55 (19) 99999-9999'\n    },\n\
-  \    coupon: 'coupon',\n    transaction_id: 'transaction_id',\n    search_term:\
-  \ 'search_term',\n    items: [\n      {\n        item_id: 'SKU_12345',\n       \
-  \ item_name: 'Stan and Friends Tee',\n        affiliation: 'Google Merchandise Store',\n\
-  \        coupon: 'SUMMER_FUN',\n        discount: 2.22,\n        index: 0,\n   \
-  \     item_brand: 'Google',\n        item_category: 'Apparel|iajsdiajsd|oasodiasd',\n\
-  \        item_list_id: 'related_products',\n        item_list_name: 'Related Products',\n\
-  \        item_variant: 'green',\n        location_id: 'ChIJIQBpAG2ahYAR_6128GcTUEo',\n\
-  \        price: 10.01,\n        quantity: 3,\n        item_group_id: 'abc'\n   \
-  \   },\n      {\n        item_id: 'SKU_12346',\n        item_name: \"Google Grey\
-  \ Women's (Tee)\",\n        affiliation: 'Google Merchandise Store',\n        coupon:\
-  \ 'SUMMER_FUN',\n        discount: 3.33,\n        index: 1,\n        item_brand:\
-  \ 'Google',\n        item_category: 'Apparel|iajsdiajsd|oasodiasd',\n        item_list_id:\
-  \ 'related_products',\n        item_list_name: 'Related Products',\n        item_variant:\
-  \ 'gray',\n        location_id: 'ChIJIQBpAG2ahYAR_6128GcTUEo',\n        price: 21.01,\n\
-  \        promotion_id: 'P_12345',\n        promotion_name: 'Summer Sale',\n    \
-  \    quantity: 2,\n        item_group_id: 'xyz'\n      }\n    ]\n  }, objToBeMerged\
-  \ || {}));\n};\n\nconst expectedBigQuerySettings = {\n  logBigQueryProjectId: 'logBigQueryProjectId',\n\
-  \  logBigQueryDatasetId: 'logBigQueryDatasetId',\n  logBigQueryTableId: 'logBigQueryTableId'\n\
-  };\n\nconst requiredConsoleKeys = ['Type', 'TraceId', 'Name'];\nconst requiredBqKeys\
-  \ = ['timestamp', 'type', 'trace_id', 'tag_name'];\nconst expectedBqOptions = {\
-  \ ignoreUnknownValues: true };\n\nconst mockData = {\n  useOptimisticScenario: false,\n\
-  \  adStorageConsent: 'optional',\n  logBigQueryProjectId: expectedBigQuerySettings.logBigQueryProjectId,\n\
-  \  logBigQueryDatasetId: expectedBigQuerySettings.logBigQueryDatasetId,\n  logBigQueryTableId:\
-  \ expectedBigQuerySettings.logBigQueryTableId\n};\n\nconst setAllMockDataByEventType\
-  \ = (type, objToBeMerged) => {\n  const base = {\n    eventTypeSetupMethod: 'standard',\n\
-  \n    uetTagId: '123456789',\n    authToken: 'test',\n    consent: true,\n    enableClientSideIdSync:\
-  \ true,\n    accountCustomerId: '123456',\n    useOptimisticScenario: false,\n \
-  \   \n    setClickIdCookie: true,\n    clickIdCookieDomain: 'auto',\n    clickIdCookieHttpOnly:\
-  \ false,\n    clickIdCookieExpiration: '90',\n    setAnonymousIdCookie: true,\n\
-  \    anonymousIdCookieDomain: 'auto',\n    anonymousIdCookieHttpOnly: false,\n \
-  \   anonymousIdCookieExpiration: '390',\n  \n    autoMapServerEventDataParameters:\
-  \ true,\n    serverEventDataList: [\n      { name: 'eventId', value: 'test' },\n\
-  \      { name: 'eventSourceUrl', value: 'test' },\n      { name: 'eventTime', value:\
-  \ 123456789 },\n      { name: 'pageLoadId', value: 'test' },\n      { name: 'keywords',\
-  \ value: 'test' },\n      { name: 'pageTitle', value: 'test' },\n      { name: 'referrerUrl',\
-  \ value: 'test' }\n    ],\n    \n    autoMapUserDataParameters: true,\n    userDataParametersObject:\
-  \ {\n      clientIpAddress: 'test'  // Just to check if the merging works.\n   \
-  \ },\n    userDataParametersList: [\n      { name: 'anonymousId', value: 'test'\
-  \ },\n      { name: 'externalId', value: 'test' },\n      { name: 'msclkid', value:\
-  \ 'test' },\n      { name: 'em', value: 'test' },\n      { name: 'ph', value: 'test'\
-  \ },\n      { name: 'clientUserAgent', value: 'test' },\n      { name: 'idfa', value:\
-  \ 'test' },\n      { name: 'gaid', value: 'test' }\n    ],\n  \n    pageType: 'home',\n\
-  \    itemIdKey: '',\n    autoMapEventParameters: true,\n    eventParametersObject:\
-  \ {\n      eventCategory: 'test'  // Just to check if the merging works.\n    },\n\
-  \    eventParametersList: [\n      { name: 'eventLabel', value: 'test' },\n    \
-  \  { name: 'eventValue', value: 'test' },\n      { name: 'searchTerm', value: 'test'\
-  \ },\n      { name: 'transactionId', value: 'test' },\n      { name: 'value', value:\
-  \ 'test' },\n      { name: 'currency', value: 'test' },\n      { name: 'items',\
-  \ value: [{ id: 'id', name: 'name', quantity: 1, price: 123.45 }] },\n      { name:\
-  \ 'itemIds', value: ['foo', 'bar'] },\n      { name: 'ecommTotalValue', value: 'test'\
-  \ },\n      { name: 'ecommCategory', value: 'test' },\n      { name: 'hotelData.totalPrice',\
-  \ value: 'test' },\n      { name: 'hotelData.basePrice', value: 'test' },\n    \
-  \  { name: 'hotelData.checkinDate', value: 'test' },\n      { name: 'hotelData.checkoutDate',\
-  \ value: 'test' },\n      { name: 'hotelData.lengthOfStay', value: 'test' },\n \
-  \     { name: 'hotelData.partnerHotelId', value: 'test' },\n      { name: 'hotelData.bookingHref',\
-  \ value: 'test' }\n    ],\n  \n    adStorageConsent: 'optional',\n    logType: 'debug',\n\
-  \    bigQueryLogType: 'no'\n  };\n  \n  const mockDataByEventType = {\n    pageLoad:\
-  \ {\n      eventType: 'pageLoad',\n    },\n    custom: {\n      eventType: 'custom',\n\
-  \      customEventEventName: 'test',\n    }\n  };\n  \n  mergeObj(base, objToBeMerged\
-  \ || {});\n  mergeObj(mockDataByEventType[type], base);\n  mergeObj(mockData, mockDataByEventType[type]);\n\
-  \  return mockData;\n};\n\nconst clickIdCookieNames = {\n  js: '_uetmsclkid',\n\
-  \  server: 'uet_msclkid'\n};\nconst anonymousIdCookieNames = {\n  js: '_uetvid',\n\
-  \  server: 'uet_vid'\n};\nconst getExpectedCookieOptions = (cookieType) => {\n \
-  \ const cookieOptionsByType = {\n    clickId: {\n      domain: mockData.clickIdCookieDomain\
-  \ || 'auto',\n      samesite: 'Lax',\n      path: '/',\n      secure: true,\n  \
-  \    httpOnly: !!mockData.clickIdCookieHttpOnly,\n      'max-age': 60 * 60 * 24\
-  \ * makeInteger(mockData.clickIdCookieExpiration || 90)\n    },\n    anonymousId:{\n\
-  \      domain: mockData.anonymousIdCookieDomain || 'auto',\n      samesite: 'Lax',\n\
-  \      path: '/',\n      secure: true,\n      httpOnly: !!mockData.anonymousIdCookieHttpOnly,\n\
-  \      'max-age': 60 * 60 * 24 * makeInteger(mockData.anonymousIdCookieExpiration\
-  \ || 390)\n    }\n  };\n  \n  return cookieOptionsByType[cookieType];\n};\n\nmock('sendHttpRequest',\
-  \ (requestUrl, callback, requestOptions, requestBody) => {\n  if (typeof callback\
-  \ === 'function') {\n    callback(200);\n  } else {\n    requestBody = requestOptions;\n\
-  \    requestOptions = callback;\n    return Promise.create((resolve, reject) =>\
-  \ {\n      resolve({ statusCode: 200 });\n    });  \n  }\n});\n\nmock('getRequestHeader',\
-  \ (header) => {\n  if (header === 'trace-id') return 'expectedTraceId';\n});\n\n\
-  mock('getTimestampMillis', 1747945830456);"
+- name: '[Page Load from Browser] Pixel replaces the CAPI request for Page Load events'
+  code: |-
+    setAllMockDataByEventType('pageLoad', {
+      enablePageLoadFromBrowser: true,
+      enableClientSideIdSync: true,
+      accountCustomerId: '123',
+      setAnonymousIdCookie: false,
+      setClickIdCookie: false,
+      userDataParametersObject: undefined,
+      userDataParametersList: undefined
+    });
+
+    setGetAllEventData({
+      page_location: 'https://example.com/page?msclkid=abc123',
+      page_referrer: 'https://ref.example.com/',
+      _uetvid: '0a1b2c3d4e5f60718293a4b5c6d7e8f9|abc',
+      user_data: { email: 'test@example.com', phone_number: '+5511999999999' }
+    });
+
+    mock('getCookieValues', (name) => {
+      if (name === '_uetsid') return ['9f86d081884c7d659a2feaa0c55ad015|1abc'];
+      return [];
+    });
+    mock('generateRandom', (min) => min);
+
+    const pixelUrls = [];
+    mock('sendPixelFromBrowser', (url) => {
+      pixelUrls.push(url);
+      return true;
+    });
+    mock('sendHttpRequest', () => fail('sendHttpRequest should not have been called.'));
+
+    runCode(mockData);
+
+    assertThat(pixelUrls.length).isEqualTo(2);
+    assertThat(pixelUrls[0].indexOf('https://c.bing.com/c.gif?')).isEqualTo(0);
+    assertThat(pixelUrls[1]).isEqualTo(
+      'https://bat.bing.com/action/0?ti=123456789&Ver=2&mid=5e5f5e5f5e5f465f865f96f9b0b838df&bo=1' +
+        '&sid=9f86d081884c7d659a2feaa0c55ad015&vid=0a1b2c3d4e5f60718293a4b5c6d7e8f9&vids=3&msclkid=abc123-0' +
+        '&pid=em%3D973dfe463ec85785f5f95af5ba3906eedb2d931c24e69824a89ea65dba4e813b' +
+        '%26ph%3D600950f359c78b6db644c81875f3e5138d3fa82a1ced70b4ab4d17279ae3618b' +
+        '&tl=Example%20Domain&p=https%3A%2F%2Fexample.com%2Fpage%3Fmsclkid%3Dabc123' +
+        '&r=https%3A%2F%2Fref.example.com%2F&lg=en-us&sw=1512&sh=982&evt=pageLoad&sv=2&asc=G&rn=0'
+    );
+    assertApi('sendHttpRequest').wasNotCalled();
+    assertApi('gtmOnSuccess').wasCalled();
+    assertApi('gtmOnFailure').wasNotCalled();
+- name: '[Page Load from Browser] Falls back to CAPI when the pixel is not used or not supported'
+  code: |-
+    [
+      { type: 'pageLoad', options: { enablePageLoadFromBrowser: false }, expectedPixelCalls: 0 },
+      { type: 'custom', options: { enablePageLoadFromBrowser: true }, expectedPixelCalls: 0 },
+      { type: 'pageLoad', options: { enablePageLoadFromBrowser: true, consent: 'denied' }, expectedPixelCalls: 0 },
+      {
+        type: 'pageLoad',
+        options: { enablePageLoadFromBrowser: true },
+        eventData: { page_location: undefined, page_referrer: undefined },
+        expectedPixelCalls: 0
+      },
+      { type: 'pageLoad', options: { enablePageLoadFromBrowser: true }, pixelSupported: false, expectedPixelCalls: 1 }
+    ].forEach((testCase) => {
+      const options = mergeObj({ enableClientSideIdSync: false, consent: true }, testCase.options);
+      const copyMockData = JSON.parse(JSON.stringify(setAllMockDataByEventType(testCase.type, options)));
+      setGetAllEventData(testCase.eventData || {});
+
+      let pixelCalls = 0;
+      let requestCalls = 0;
+      mock('sendPixelFromBrowser', (url) => {
+        if (url.indexOf('https://bat.bing.com/action/0?') === 0) pixelCalls++;
+        return testCase.pixelSupported !== false;
+      });
+      mock('sendHttpRequest', (requestUrl, callback) => {
+        requestCalls++;
+        assertThat(requestUrl).isEqualTo('https://capi.uet.microsoft.com/v1/123456789/events');
+        callback(200);
+      });
+
+      runCode(copyMockData);
+
+      assertThat(pixelCalls).isEqualTo(testCase.expectedPixelCalls);
+      assertThat(requestCalls).isEqualTo(1);
+    });
+
+    assertApi('gtmOnSuccess').wasCalled();
+    assertApi('gtmOnFailure').wasNotCalled();
+- name: '[Page Load from Browser] Omits optional parameters when they are not available'
+  code: |-
+    setAllMockDataByEventType('pageLoad', {
+      enablePageLoadFromBrowser: true,
+      enableClientSideIdSync: false,
+      consent: undefined,
+      setAnonymousIdCookie: false,
+      setClickIdCookie: false,
+      autoMapUserDataParameters: false,
+      userDataParametersObject: undefined,
+      userDataParametersList: [{ name: 'anonymousId', value: 'not-a-32-hex-id' }]
+    });
+
+    mock('getAllEventData', () => ({ event_name: 'page_view', page_location: 'https://example.com/' }));
+    mock('getCookieValues', () => []);
+    mock('generateRandom', (min) => min);
+    mock('sendPixelFromBrowser', true);
+    mock('sendHttpRequest', () => fail('sendHttpRequest should not have been called.'));
+
+    runCode(mockData);
+
+    assertApi('sendPixelFromBrowser').wasCalledWith(
+      'https://bat.bing.com/action/0?ti=123456789&Ver=2&mid=5e5f5e5f5e5f465f865f96f9b0b838df&bo=1' +
+        '&msclkid=N&p=https%3A%2F%2Fexample.com%2F&evt=pageLoad&sv=2&rn=0'
+    );
+    assertApi('sendHttpRequest').wasNotCalled();
+    assertApi('gtmOnSuccess').wasCalled();
+    assertApi('gtmOnFailure').wasNotCalled();
+setup: |-
+  const JSON = require('JSON');
+  const Promise = require('Promise');
+  const Object = require('Object');
+  const makeInteger = require('makeInteger');
+
+  const PARTNER_STRING = 'stape-gtmss-1.0.0';
+
+  function mergeObj(target, source) {
+    for (const key in source) {
+      if (source.hasOwnProperty(key)) target[key] = source[key];
+    }
+    return target;
+  }
+
+  const setGetAllEventData = (objToBeMerged) => {
+    mock('getAllEventData', mergeObj({
+      language: 'en-us',
+      screen_resolution: '1512x982',
+      event_id: '101509157~103116025~103130498',
+      'x-ga-platform': 'ios',
+      'x-ga-resettable_device_id': 'x-ga-resettable_device_id',
+      page_location: 'https://example.com/?test=1i23i21j3',
+      page_title: 'Example Domain',
+      event_name: 'page_view',
+      ip_override: '2804:14d:c096:8dd6:311c:8c00:e6c:e33',
+      user_agent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+      value: 123.45,
+      currency: 'BRL',
+      user_id: 'userId',
+      user_data: {
+        email: { 0: 'userEmail', 1: 'test2@example.net' },
+        phone_number: '+55 (19) 99999-9999'
+      },
+      transaction_id: 'transaction_id',
+      search_term: 'search_term',
+      items: [
+        {
+          item_id: 'SKU_12345',
+          item_name: 'Stan and Friends Tee',
+          price: 10.01,
+          quantity: 3
+        },
+        {
+          item_id: 'SKU_12346',
+          item_name: "Google Grey Women's (Tee)",
+          price: 21.01,
+          quantity: 2
+        }
+      ]
+    }, objToBeMerged || {}));
+  };
+
+  const mockData = {
+    useOptimisticScenario: false,
+    adStorageConsent: 'optional'
+  };
+
+  const setAllMockDataByEventType = (type, objToBeMerged) => {
+    const base = {
+      eventTypeSetupMethod: 'standard',
+
+      uetTagId: '123456789',
+      authToken: 'test',
+      consent: true,
+      enableClientSideIdSync: true,
+      accountCustomerId: '123456',
+      useOptimisticScenario: false,
+
+      setClickIdCookie: true,
+      clickIdCookieDomain: 'auto',
+      clickIdCookieHttpOnly: false,
+      clickIdCookieExpiration: '90',
+      setAnonymousIdCookie: true,
+      anonymousIdCookieDomain: 'auto',
+      anonymousIdCookieHttpOnly: false,
+      anonymousIdCookieExpiration: '390',
+
+      autoMapServerEventDataParameters: true,
+      serverEventDataList: [
+        { name: 'eventId', value: 'test' },
+        { name: 'eventSourceUrl', value: 'test' },
+        { name: 'eventTime', value: 123456789 },
+        { name: 'pageLoadId', value: 'test' },
+        { name: 'keywords', value: 'test' },
+        { name: 'pageTitle', value: 'test' },
+        { name: 'referrerUrl', value: 'test' }
+      ],
+
+      autoMapUserDataParameters: true,
+      userDataParametersObject: {
+        clientIpAddress: 'test'  // Just to check if the merging works.
+      },
+      userDataParametersList: [
+        { name: 'anonymousId', value: 'test' },
+        { name: 'externalId', value: 'test' },
+        { name: 'msclkid', value: 'test' },
+        { name: 'em', value: 'test' },
+        { name: 'ph', value: 'test' },
+        { name: 'clientUserAgent', value: 'test' },
+        { name: 'idfa', value: 'test' },
+        { name: 'gaid', value: 'test' }
+      ],
+
+      pageType: 'home',
+      itemIdKey: '',
+      autoMapEventParameters: true,
+      eventParametersObject: {
+        eventCategory: 'test'  // Just to check if the merging works.
+      },
+      eventParametersList: [
+        { name: 'eventLabel', value: 'test' },
+        { name: 'eventValue', value: 'test' },
+        { name: 'searchTerm', value: 'test' },
+        { name: 'transactionId', value: 'test' },
+        { name: 'value', value: 'test' },
+        { name: 'currency', value: 'test' },
+        { name: 'items', value: [{ id: 'id', name: 'name', quantity: 1, price: 123.45 }] },
+        { name: 'itemIds', value: ['foo', 'bar'] },
+        { name: 'ecommTotalValue', value: 'test' },
+        { name: 'ecommCategory', value: 'test' },
+        { name: 'hotelData.totalPrice', value: 'test' },
+        { name: 'hotelData.basePrice', value: 'test' },
+        { name: 'hotelData.checkinDate', value: 'test' },
+        { name: 'hotelData.checkoutDate', value: 'test' },
+        { name: 'hotelData.lengthOfStay', value: 'test' },
+        { name: 'hotelData.partnerHotelId', value: 'test' },
+        { name: 'hotelData.bookingHref', value: 'test' }
+      ],
+
+      adStorageConsent: 'optional'
+    };
+
+    const mockDataByEventType = {
+      pageLoad: {
+        eventType: 'pageLoad',
+      },
+      custom: {
+        eventType: 'custom',
+        customEventEventName: 'test',
+      }
+    };
+
+    mergeObj(base, objToBeMerged || {});
+    mergeObj(mockDataByEventType[type], base);
+    mergeObj(mockData, mockDataByEventType[type]);
+    return mockData;
+  };
+
+  const clickIdCookieNames = {
+    js: '_uetmsclkid',
+    server: 'uet_msclkid'
+  };
+  const anonymousIdCookieNames = {
+    js: '_uetvid',
+    server: 'uet_vid'
+  };
+  const getExpectedCookieOptions = (cookieType) => {
+    const cookieOptionsByType = {
+      clickId: {
+        domain: mockData.clickIdCookieDomain || 'auto',
+        samesite: 'Lax',
+        path: '/',
+        secure: true,
+        httpOnly: !!mockData.clickIdCookieHttpOnly,
+        'max-age': 60 * 60 * 24 * makeInteger(mockData.clickIdCookieExpiration || 90)
+      },
+      anonymousId:{
+        domain: mockData.anonymousIdCookieDomain || 'auto',
+        samesite: 'Lax',
+        path: '/',
+        secure: true,
+        httpOnly: !!mockData.anonymousIdCookieHttpOnly,
+        'max-age': 60 * 60 * 24 * makeInteger(mockData.anonymousIdCookieExpiration || 390)
+      }
+    };
+
+    return cookieOptionsByType[cookieType];
+  };
+
+  mock('sendHttpRequest', (requestUrl, callback, requestOptions, requestBody) => {
+    if (typeof callback === 'function') {
+      callback(200);
+    } else {
+      requestBody = requestOptions;
+      requestOptions = callback;
+      return Promise.create((resolve, reject) => {
+        resolve({ statusCode: 200 });
+      });  
+    }
+  });
+
+  mock('getRequestHeader', (header) => {
+    if (header === 'trace-id') return 'expectedTraceId';
+  });
+
+  mock('getTimestampMillis', 1747945830456);
 
 
 ___NOTES___
+
+2026-12-03 - Change Notes:
+  - Add the "Send Page Load events from the browser" option (true/false dropdown that accepts variables, defaults to false): Page Load events are sent from the browser as a UET pixel (bat.bing.com) through sendPixelFromBrowser instead of the Conversion API, so Microsoft can read its third-party cookies and populate remarketing lists without counting the page view twice
+  - Fall back to the Conversion API request when the requestor can't send pixels from the browser (it must be the GA4 client or the Data Tag with "Support rich command protocol"), when Ad Storage Consent is denied, or when there is no page URL
+  - The pixel mirrors the pageLoad hit of the UET JS script: UET Tag ID, page URL, title, referrer, language, screen size, the session ID (only from the _uetsid cookie, set when the UET JS script also runs on the site), the Anonymous ID, the Click ID, hashed email/phone and the consent state
+  - Allow bat.bing.com/action/0 in the send_pixel_from_browser permission and the _uetsid cookie in the get_cookies permission
 
 2026-11-23 - Change Notes:
   - Fix the Event Data common cookie lookup: read eventData.common_cookie instead of eventData.commonCookie, which is never set, so the Click ID (uet_msclkid, _uetmsclkid) and Anonymous ID (uet_vid, _uetvid) are now taken from the common cookie object as intended
