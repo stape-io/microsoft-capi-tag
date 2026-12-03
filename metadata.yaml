@@ -1,6 +1,8 @@
 homepage: 'https://stape.io/'
 documentation: 'https://github.com/stape-io/microsoft-capi-tag'
 versions:
+  - sha: bfa7a7df75bc8efb6869799c0bab57cf2faca515
+    changeNotes: Add option to send Page Load events from the browser as a UET pixel.
   - sha: dd82ce0d9025a862173d531252b98ff3d88593c5
     changeNotes: Read common cookie from eventData.common_cookie.
   - sha: 55f679acaace78e4b3b52dbde127f1ae1d9adb9f
