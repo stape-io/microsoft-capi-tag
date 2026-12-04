@@ -27,6 +27,10 @@ You can configure how events are sent in two ways:
 - **UET Tag ID**: Your UET Tag ID from your Microsoft Ads account.
 - **Authorization Token**: The auth token generated in Microsoft Ads or provided by your account manager. [Learn more](https://learn.microsoft.com/en-us/advertising/guides/uet-conversion-api-integration#authorization-token-and-api-endpoint).
 - **Enable Client-Side ID Sync**: Strongly recommended. This allows your internal IDs to be mapped to Microsoft IDs for better user matching and remarketing via a browser pixel. It requires your Microsoft Customer ID / Manager Account ID.
+- **Send Page Load events from the browser**: Defaults to `false` and can also be set from a variable. When `true`, `Page Load` events are sent from the user's browser as a UET pixel request (`bat.bing.com`) instead of to the Conversion API, so Microsoft can read its third-party cookies and use them to populate remarketing lists (audiences). All other events are still sent to the Conversion API. The Page Load is not sent to the Conversion API as well, because Microsoft can't deduplicate Page Load events yet and would count the page view twice.
+  - **Requirement:** the request must come from the **GA4 client** (a Google Analytics 4 data stream) or from the **Data Tag** with the _Support rich command protocol_ checkbox enabled, since only these can send pixels from the browser.
+  - The Page Load event is still sent to the Conversion API when the request can't send pixels from the browser, when Ad Storage Consent is denied, or when there is no page URL.
+  - The pixel carries the UET Tag ID, page URL, title and referrer, language, screen size, the `_uetsid` session ID, the Anonymous ID, the Click ID, hashed email and phone, and the Ad Storage Consent state, when available. The session ID is read only from the `_uetsid` cookie, which exists only when the UET JS script also runs on the site, so it is usually left out.
 
 ### Anonymous ID and Click ID Settings
 

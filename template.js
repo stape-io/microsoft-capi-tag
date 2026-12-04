@@ -32,6 +32,11 @@ const mappedData = mapEvent(data, eventData);
 setClickIdCookie(data, mappedData.data[0].userData.msclkid);
 setAnonymousIdCookie(data, mappedData.data[0].userData.anonymousId);
 sendIdSyncFromBrowser(data, mappedData);
+
+if (sendPageLoadFromBrowser(data, eventData, mappedData)) {
+  return data.gtmOnSuccess();
+}
+
 sendRequest(data, mappedData);
 
 if (useOptimisticScenario) {
@@ -435,6 +440,88 @@ function sendIdSyncFromBrowser(data, mappedData) {
   if (userId) idSyncRequestUrl += '&uid=' + enc(userId);
 
   sendPixelFromBrowser(idSyncRequestUrl);
+}
+
+function getSessionId() {
+  // The _uetsid cookie only exists when the UET JS script also runs on the site.
+  const sessionIdCookieValue = getCookieValues('_uetsid')[0];
+  if (!isValidValue(sessionIdCookieValue)) return;
+  const sessionId = makeString(sessionIdCookieValue).split('|')[0].split('-').join('');
+  if (!isValidValue(sessionId)) return;
+  return sessionId;
+}
+
+function generatePageLoadFromBrowserUrl(data, eventData, event, url) {
+  const userData = event.userData;
+  const params = [
+    ['ti', data.uetTagId],
+    ['Ver', 2],
+    ['mid', generateUUID()],
+    ['bo', 1]
+  ];
+
+  const sessionId = getSessionId();
+  if (sessionId) params.push(['sid', sessionId]);
+
+  const anonymousId = makeString(userData.anonymousId || '').toLowerCase();
+  if (anonymousId.match('^[0-9a-f]{32}$')) {
+    params.push(['vid', anonymousId]);
+    params.push(['vids', 3]);
+  }
+
+  params.push(['msclkid', userData.msclkid ? userData.msclkid + '-0' : 'N']);
+
+  const pidParams = [];
+  if (userData.em) pidParams.push('em=' + userData.em);
+  if (userData.ph) pidParams.push('ph=' + userData.ph);
+  if (pidParams.length) params.push(['pid', pidParams.join('&')]);
+
+  if (isValidValue(eventData.page_title)) params.push(['tl', eventData.page_title]);
+  params.push(['p', url]);
+  if (isValidValue(eventData.page_referrer)) params.push(['r', eventData.page_referrer]);
+  if (isValidValue(eventData.language)) params.push(['lg', eventData.language]);
+
+  const screenResolution = makeString(eventData.screen_resolution || '').split('x');
+  if (screenResolution.length === 2 && screenResolution[0] && screenResolution[1]) {
+    params.push(['sw', screenResolution[0]]);
+    params.push(['sh', screenResolution[1]]);
+  }
+
+  params.push(['evt', 'pageLoad']);
+  params.push(['sv', 2]);
+  if (event.adStorageConsent) params.push(['asc', event.adStorageConsent]);
+  params.push(['rn', generateRandom(0, 999999)]);
+
+  return (
+    'https://bat.bing.com/action/0?' +
+    params.map((param) => param[0] + '=' + enc(param[1])).join('&')
+  );
+}
+
+function sendPageLoadFromBrowser(data, eventData, mappedData) {
+  if (!isUIFieldTrue(data.enablePageLoadFromBrowser)) return false;
+
+  const event = mappedData.data[0];
+  if (event.eventType !== 'pageLoad') return false;
+  if (event.adStorageConsent === 'D') return false;
+
+  const url = getUrl(eventData);
+  if (!url) return false;
+
+  const pageLoadUrl = generatePageLoadFromBrowserUrl(data, eventData, event, url);
+  const pixelSent = sendPixelFromBrowser(pageLoadUrl);
+  if (!pixelSent) {
+    log({
+      Name: 'MicrosoftCAPI',
+      Type: 'Message',
+      EventName: 'PageLoadFromBrowser',
+      Message:
+        '⚠️ [WARNING] The requestor does not support sending pixels from browser. 3rd party cookies will not be collected as a result. Sending the Page Load event to the Conversion API instead.'
+    });
+    return false;
+  }
+
+  return true;
 }
 
 function generateRequestBaseUrl(data) {
